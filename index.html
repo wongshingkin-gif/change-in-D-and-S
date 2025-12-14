@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EquiShift: 供需平衡模擬器</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --primary-color: #2c3e50;
+            --accent-blue: #3498db;
+            --accent-red: #e74c3c;
+            --accent-green: #27ae60;
+            --bg-color: #f4f7f6;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--bg-color);
+            margin: 0;
+            padding: 20px;
+            color: #333;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            display: grid;
+            grid-template-columns: 1fr 2fr;
+            gap: 20px;
+        }
+
+        /* 手機版響應式設計 */
+        @media (max-width: 768px) {
+            .container {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .card {
+            background: white;
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+
+        h1 {
+            text-align: center;
+            color: var(--primary-color);
+            margin-bottom: 10px;
+        }
+
+        h2 {
+            font-size: 1.2rem;
+            border-bottom: 2px solid #eee;
+            padding-bottom: 10px;
+            margin-top: 0;
+        }
+
+        /* 滑桿控制區樣式 */
+        .control-group {
+            margin-bottom: 25px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: bold;
+        }
+
+        input[type=range] {
+            width: 100%;
+            cursor: pointer;
+        }
+
+        .value-display {
+            float: right;
+            font-weight: bold;
+            color: var(--primary-color);
+        }
+
+        /* 結果分析區樣式 */
+        .result-box {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 15px;
+            padding: 10px;
+            background-color: #f8f9fa;
+            border-radius: 8px;
+        }
+
+        .metric {
+            text-align: center;
+        }
+
+        .metric-value {
+            font-size: 1.5rem;
+            font-weight: bold;
+        }
+
+        .metric-delta {
+            font-size: 0.9rem;
+        }
+
+        .positive { color: var(--accent-green); }
+        .negative { color: var(--accent-red); }
+        .neutral { color: gray; }
+
+        .analysis-text {
+            background-color: #e8f4fd;
+            border-left: 5px solid var(--accent-blue);
+            padding: 15px;
+            margin-top: 20px;
+            line-height: 1.6;
+        }
+
+        /* 圖表容器 */
+        .chart-container {
+            position: relative;
+            height: 500px;
+            width: 100%;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>📊 EquiShift: 供需平衡模擬器</h1>
+    <p style="text-align: center; color: #666;">拖動滑桿觀察 $D$ 與 $S$ 同時變動如何影響均衡點 ($E$)</p>
+
+    <div class="container">
+        <div class="card">
+            <h2>⚙️ 市場控制面板</h2>
+            
+            <div class="control-group">
+                <label>
+                    需求變動 (Demand Shift) 
+                    <span id="d_val" class="value-display">0</span>
+                </label>
+                <input type="range" id="d_slider" min="-10" max="10" value="0" step="1">
+                <small style="color: gray;">負值=左移(減少)，正值=右移(增加)</small>
+            </div>
+
+            <div class="control-group">
+                <label>
+                    供給變動 (Supply Shift) 
+                    <span id="s_val" class="value-display">0</span>
+                </label>
+                <input type="range" id="s_slider" min="-10" max="10" value="0" step="1">
+                <small style="color: gray;">負值=左移(減少)，正值=右移(增加)</small>
+            </div>
+
+            <hr>
+
+            <h2>📈 結果分析</h2>
+            <div class="result-box">
+                <div class="metric">
+                    <div>均衡價格 ($P$)</div>
+                    <div id="p_display" class="metric-value">$10.00</div>
+                    <div id="p_delta" class="metric-delta neutral">--</div>
+                </div>
+                <div class="metric">
+                    <div>均衡數量 ($Q$)</div>
+                    <div id="q_display" class="metric-value">10.00</div>
+                    <div id="q_delta" class="metric-delta neutral">--</div>
+                </div>
+            </div>
+
+            <div id="analysis_text" class="analysis-text">
+                請調整上方滑桿以開始模擬。
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="chart-container">
+                <canvas id="marketChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. 初始參數設定 ---
+        const initialParams = {
+            a: 20, // 需求截距 (最大價格)
+            b: 1,  // 需求斜率
+            c: 2,  // 供給截距 (最小價格)
+            d: 1   // 供給斜率 (為了美觀，這邊設為 0.8 稍微平緩一點)
+        };
+
+        // 供需函數計算器
+        // D: P = a - bQ
+        // S: P = c + dQ
+        function calculateEquilibrium(d_shift, s_shift) {
+            // 需求右移 -> 截距增加
+            let a_new = initialParams.a + parseFloat(d_shift);
+            // 供給右移 -> 截距減少 (因為同樣數量價格更低)
+            let c_new = initialParams.c - parseFloat(s_shift);
+            
+            let b = initialParams.b;
+            let d = initialParams.d;
+
+            // 計算均衡 Q: a - bQ = c + dQ => Q = (a - c) / (b + d)
+            let Q = (a_new - c_new) / (b + d);
+            // 計算均衡 P
+            let P = a_new - b * Q;
+
+            return { Q, P, a_new, c_new };
+        }
+
+        // --- 2. 初始化 Chart.js ---
+        const ctx = document.getElementById('marketChart').getContext('2d');
+        
+        // 產生繪圖數據點 (X軸 0 到 25)
+        const generateLineData = (intercept, slope, isDemand) => {
+            let data = [];
+            for (let q = 0; q <= 25; q += 1) {
+                let p = isDemand ? intercept - slope * q : intercept + slope * q;
+                data.push({x: q, y: p});
+            }
+            return data;
+        };
+
+        const chart = new Chart(ctx, {
+            type: 'scatter',
+            data: {
+                datasets: [
+                    // 0. 初始需求 D0 (虛線)
+                    {
+                        label: 'D0 (初始)',
+                        data: generateLineData(initialParams.a, initialParams.b, true),
+                        borderColor: '#bdc3c7',
+                        borderDash: [5, 5],
+                        borderWidth: 2,
+                        showLine: true,
+                        pointRadius: 0,
+                        order: 2
+                    },
+                    // 1. 初始供給 S0 (虛線)
+                    {
+                        label: 'S0 (初始)',
+                        data: generateLineData(initialParams.c, initialParams.d, false),
+                        borderColor: '#bdc3c7',
+                        borderDash: [5, 5],
+                        borderWidth: 2,
+                        showLine: true,
+                        pointRadius: 0,
+                        order: 2
+                    },
+                    // 2. 新需求 D1 (實線)
+                    {
+                        label: 'D1 (新需求)',
+                        data: [], // 待更新
+                        borderColor: '#3498db',
+                        borderWidth: 3,
+                        showLine: true,
+                        pointRadius: 0,
+                        order: 1
+                    },
+                    // 3. 新供給 S1 (實線)
+                    {
+                        label: 'S1 (新供給)',
+                        data: [], // 待更新
+                        borderColor: '#e74c3c',
+                        borderWidth: 3,
+                        showLine: true,
+                        pointRadius: 0,
+                        order: 1
+                    },
+                    // 4. 均衡點 E1
+                    {
+                        label: 'E1',
+                        data: [],
+                        backgroundColor: 'black',
+                        pointRadius: 8,
+                        pointHoverRadius: 10,
+                        order: 0 // 最上層
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    x: {
+                        type: 'linear',
+                        position: 'bottom',
+                        title: { display: true, text: '數量 (Quantity)' },
+                        min: 0, max: 25
+                    },
+                    y: {
+                        title: { display: true, text: '價格 (Price)' },
+                        min: 0, max: 30
+                    }
+                },
+                plugins: {
+                    tooltip: {
+                        callbacks: {
+                            label: function(context) {
+                                return `(${context.raw.x.toFixed(2)}, ${context.raw.y.toFixed(2)})`;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // --- 3. 核心更新邏輯 ---
+        const dSlider = document.getElementById('d_slider');
+        const sSlider = document.getElementById('s_slider');
+        
+        // 初始基準值
+        const baseEq = calculateEquilibrium(0, 0);
+
+        function updateSimulation() {
+            const dVal = parseFloat(dSlider.value);
+            const sVal = parseFloat(sSlider.value);
+
+            // 更新 UI 數字
+            document.getElementById('d_val').innerText = (dVal > 0 ? "+" : "") + dVal;
+            document.getElementById('s_val').innerText = (sVal > 0 ? "+" : "") + sVal;
+
+            // 1. 計算新均衡
+            const newEq = calculateEquilibrium(dVal, sVal);
+
+            // 2. 更新圖表數據
+            // D1
+            chart.data.datasets[2].data = generateLineData(newEq.a_new, initialParams.b, true);
+            // S1
+            chart.data.datasets[3].data = generateLineData(newEq.c_new, initialParams.d, false);
+            // E1 Point
+            chart.data.datasets[4].data = [{x: newEq.Q, y: newEq.P}];
+            
+            chart.update();
+
+            // 3. 更新文字分析
+            updateAnalysis(newEq, dVal, sVal);
+        }
+
+        function updateAnalysis(newEq, dVal, sVal) {
+            const deltaP = newEq.P - baseEq.P;
+            const deltaQ = newEq.Q - baseEq.Q;
+
+            // 顯示數值
+            document.getElementById('p_display').innerText = `$${newEq.P.toFixed(2)}`;
+            document.getElementById('q_display').innerText = `${newEq.Q.toFixed(2)}`;
+
+            // 顯示漲跌幅
+            const pDeltaEl = document.getElementById('p_delta');
+            const qDeltaEl = document.getElementById('q_delta');
+
+            const formatDelta = (val) => {
+                if (Math.abs(val) < 0.01) return { text: "不變", class: "neutral" };
+                return { 
+                    text: (val > 0 ? "⬆ " : "⬇ ") + Math.abs(val).toFixed(2), 
+                    class: val > 0 ? "positive" : "negative" 
+                };
+            };
+
+            const pInfo = formatDelta(deltaP);
+            const qInfo = formatDelta(deltaQ);
+
+            pDeltaEl.innerText = pInfo.text;
+            pDeltaEl.className = "metric-delta " + pInfo.class;
+
+            qDeltaEl.innerText = qInfo.text;
+            qDeltaEl.className = "metric-delta " + qInfo.class;
+
+            // 生成教育性結論
+            let analysisHTML = "";
+            if (dVal === 0 && sVal === 0) {
+                analysisHTML = "目前處於初始狀態。";
+            } else {
+                let dDir = dVal > 0 ? "增加" : (dVal < 0 ? "減少" : "不變");
+                let sDir = sVal > 0 ? "增加" : (sVal < 0 ? "減少" : "不變");
+                
+                analysisHTML = `<strong>發生了什麼？</strong><br>需求 ${dDir}，供給 ${sDir}。<br><br>`;
+                
+                // 判斷不確定性邏輯
+                if (dVal !== 0 && sVal !== 0) {
+                    if ((dVal > 0 && sVal > 0) || (dVal < 0 && sVal < 0)) {
+                        analysisHTML += `🧐 <strong>教學重點：</strong> 這是「同向變動」。<br>
+                        因為供需同時${dDir}，<strong>數量 (Q) 肯定${qInfo.text.includes('⬆') ? '增加' : '減少'}</strong>。<br>
+                        但價格 (P) 的變動取決於哪一方幅度更大（目前結果：${pInfo.text}）。`;
+                    } else {
+                        analysisHTML += `🧐 <strong>教學重點：</strong> 這是「反向變動」。<br>
+                        因為供需變動方向相反，<strong>價格 (P) 肯定${pInfo.text.includes('⬆') ? '上升' : '下降'}</strong>。<br>
+                        但數量 (Q) 的變動取決於哪一方幅度更大（目前結果：${qInfo.text}）。`;
+                    }
+                } else {
+                    analysisHTML += "這是單一曲線變動，結果是確定的。";
+                }
+            }
+            document.getElementById('analysis_text').innerHTML = analysisHTML;
+        }
+
+        // 綁定事件
+        dSlider.addEventListener('input', updateSimulation);
+        sSlider.addEventListener('input', updateSimulation);
+
+        // 啟動第一次渲染
+        updateSimulation();
+
+    </script>
+</body>
+</html>
